@@ -49,3 +49,7 @@ python main.py
 
 When the Arabic JSON file is ready, it will be loaded alongside `quran.json`
 and the language toggle will become fully functional for Arabic and both modes.
+
+## License
+
+The code is under the [MIT License](LICENSE). The Quran text and the Malayalam translation in `arabic.json` and `quran.json` belong to their original publishers and are not covered by that licence.
