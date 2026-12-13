@@ -22,7 +22,7 @@ from telegram.ext import (
 )
 from telegram.error import BadRequest, Forbidden
 
-from tafsir import has_tafsir, is_available as tafsir_available, get_words, get_section, interpretation_pages, word_meaning_pages
+from tafsir import page_label, has_tafsir, is_available as tafsir_available, get_words, get_section, interpretation_pages, word_meaning_pages
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -434,7 +434,7 @@ def tafsir_nav_markup(kind: str, surah_num: int, verse_num: int, page: int, tota
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton("⬅️ മുൻപത്തെ", callback_data=f"{kind}_{surah_num}_{verse_num}_{page - 1}"))
-    nav.append(InlineKeyboardButton(f"{page + 1}/{total}", callback_data="noop"))
+    nav.append(InlineKeyboardButton(page_label(page + 1, total), callback_data="noop"))
     if page < total - 1:
         nav.append(InlineKeyboardButton("അടുത്തത് ➡️", callback_data=f"{kind}_{surah_num}_{verse_num}_{page + 1}"))
     return InlineKeyboardMarkup([nav])

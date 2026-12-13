@@ -303,6 +303,16 @@ class TestAmaniTafsir(unittest.TestCase):
         markup = main.tafsir_nav_markup("tfi", 2, 255, 1, 3)
         data = [b.callback_data for b in markup.inline_keyboard[0]]
         self.assertEqual(data, ["tfi_2_255_0", "noop", "tfi_2_255_2"])
+        self.assertEqual(markup.inline_keyboard[0][1].text, "പേജ് 2 (ആകെ 3 പേജ്)")
+
+    def test_tafsir_page_line_at_top(self):
+        import tafsir
+        pages = tafsir.interpretation_pages(2, 255, main.SURAH_NAMES[2])
+        self.assertGreater(len(pages), 1)
+        for i, p in enumerate(pages):
+            first, second = p.split("\n")[:2]
+            self.assertIn("ആയത്ത്", first)
+            self.assertEqual(second, f"പേജ് {i + 1} (ആകെ {len(pages)} പേജ്)")
 
 
 if __name__ == "__main__":

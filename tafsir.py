@@ -147,6 +147,11 @@ def paginate(paragraphs: list, limit: int = PAGE_LIMIT) -> list:
     return pages or [""]
 
 
+def page_label(page: int, total: int) -> str:
+    """Page position in words, so screen readers say it clearly (e.g. "പേജ് 1 (ആകെ 4 പേജ്)")."""
+    return f"പേജ് {page} (ആകെ {total} പേജ്)"
+
+
 def _range_label(sec) -> str:
     return str(sec["from"]) if sec["from"] == sec["to"] else f"{sec['from']}-{sec['to']}"
 
@@ -165,12 +170,13 @@ def interpretation_pages(surah_num: int, verse_num: int, surah_name: str = "") -
         body.append("<b>അടിക്കുറിപ്പുകൾ</b>")
         body.extend(html.escape(n) for n in notes)
     pages = paginate(body)
-    title = f"{surah_num}. {surah_name}" if surah_name else f"സൂറത്ത് {surah_num}"
-    header = f"<b>📚 വ്യാഖ്യാനം — {html.escape(title)}, വചനം {_range_label(sec)}</b>"
+    title = f"സൂറ {surah_num}. {surah_name}" if surah_name else f"സൂറ {surah_num}"
+    header = f"<b>📚 വ്യാഖ്യാനം — {html.escape(title)}, ആയത്ത് {_range_label(sec)}</b>"
     total = len(pages)
     out = []
     for i, page in enumerate(pages):
-        head = header + (f"  ({i + 1}/{total})" if total > 1 else "")
+        # the page position comes right after the title, at the top of every page
+        head = header + (f"\n{page_label(i + 1, total)}" if total > 1 else "")
         foot = f"\n\n<i>{SOURCE_LINE}</i>" if i == total - 1 else ""
         out.append(f"{head}\n\n{page}{foot}")
     return out
@@ -190,11 +196,11 @@ def word_meaning_pages(surah_num: int, verse_num: int, surah_name: str = "") -> 
         else:
             cur = f"{cur}\n{line}" if cur else line
     pages.append(cur)
-    title = f"{surah_num}. {surah_name}" if surah_name else f"സൂറത്ത് {surah_num}"
-    header = f"<b>📖 വാക്കർത്ഥം — {html.escape(title)}, വചനം {verse_num}</b>"
+    title = f"സൂറ {surah_num}. {surah_name}" if surah_name else f"സൂറ {surah_num}"
+    header = f"<b>📖 വാക്കർത്ഥം — {html.escape(title)}, ആയത്ത് {verse_num}</b>"
     total = len(pages)
     return [
-        f"{header}" + (f"  ({i + 1}/{total})" if total > 1 else "") + f"\n\n{p}"
+        f"{header}" + (f"\n{page_label(i + 1, total)}" if total > 1 else "") + f"\n\n{p}"
         + (f"\n\n<i>{SOURCE_LINE}</i>" if i == total - 1 else "")
         for i, p in enumerate(pages)
     ]
