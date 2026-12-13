@@ -29,6 +29,8 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
+# httpx logs every request URL at INFO, and Telegram API URLs contain the bot token
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Load Malayalam data
 with open("quran.json", "r", encoding="utf-8") as f:
