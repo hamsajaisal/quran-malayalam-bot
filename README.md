@@ -6,7 +6,12 @@ A Telegram bot that serves Quranic verse meanings in Malayalam.
 
 - Look up any verse by sending `surah:verse` — example: `1:1` or `2:255`
 - Inline mode — use in any chat by typing `@YourBotUsername 2:255`
-- Language toggle — choose Malayalam only, Arabic only, or both (Arabic coming soon)
+- Language toggle — choose Malayalam only, Arabic only, or both
+- Qira'at mode with verse-by-verse audio (/qiraat)
+- **Amani Moulavi tafsir** — every verse comes with two buttons:
+  - 📖 വാക്കർത്ഥം — word-by-word meaning of the verse
+  - 📚 വ്യാഖ്യാനം — interpretation of the passage the verse belongs to, with footnotes, in pages
+- The interpretation button can be switched off in /settings (it is ON by default)
 
 ## Commands
 
@@ -14,7 +19,8 @@ A Telegram bot that serves Quranic verse meanings in Malayalam.
 |---|---|
 | /start | Welcome message and instructions |
 | /help | How to use the bot |
-| /settings | Choose your language preference |
+| /settings | Language, reciter, and interpretation ON/OFF |
+| /qiraat | Qira'at mode with audio |
 
 ## Setup
 
@@ -23,6 +29,8 @@ A Telegram bot that serves Quranic verse meanings in Malayalam.
 | Variable | Description |
 |---|---|
 | BOT_TOKEN | Your Telegram bot token from BotFather |
+| ADMIN_IDS | Comma-separated Telegram user IDs allowed to use /stats, /broadcast, /backup |
+| AMANI_KEY | Secret key that opens `data/amani.enc` (Amani tafsir). Never commit it. |
 
 ### Running Locally
 
@@ -37,7 +45,7 @@ python main.py
 
 1. Push this repo to GitHub
 2. Create a new project on Railway and connect the GitHub repo
-3. Add BOT_TOKEN as an environment variable in Railway dashboard
+3. Add BOT_TOKEN and AMANI_KEY as environment variables in the Railway dashboard (Variables)
 4. Railway will deploy automatically
 
 ## Data Files
@@ -52,4 +60,18 @@ and the language toggle will become fully functional for Arabic and both modes.
 
 ## License
 
-The code is under the [MIT License](LICENSE). The Quran text and the Malayalam translation in `arabic.json` and `quran.json` belong to their original publishers and are not covered by that licence.
+The code is under the [MIT License](LICENSE). The Quran text, the Malayalam translation and the tafsir in `arabic.json`, `quran.json` and `data/amani/` belong to their original publishers and are not covered by that licence.- `data/amani.enc` — Amani Moulavi's tafsir (വിശുദ്ധ ഖുർആൻ വിവരണം), **encrypted**.
+  The tafsir is copyrighted and used with the publishers' permission, so only an
+  encrypted copy is kept here. The bot opens it in memory with the secret key in the
+  `AMANI_KEY` environment variable; without the key the tafsir buttons are simply hidden.
+  Inside is one JSON file per surah: interpretation sections with footnotes,
+  word-by-word meanings and the surah introduction. The original Word files used old
+  ASCII fonts (ML-TT for Malayalam, AXtSalwa for Arabic); the text was converted to
+  Unicode, and verses were renumbered to the standard numbering where that edition
+  differs (surahs 5 and 26).
+- `tools/pack_amani.py` — re-creates `data/amani.enc` from the plain JSON files
+  (kept outside this repository) with the same key.
+
+## License
+
+The code is under the [MIT License](LICENSE). The Quran text, the Malayalam translation and the tafsir in `arabic.json`, `quran.json` and `data/amani/` belong to their original publishers and are not covered by that licence.

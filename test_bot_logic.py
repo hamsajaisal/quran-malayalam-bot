@@ -160,8 +160,8 @@ class TestQuranBotLogic(unittest.TestCase):
         messages = main.format_verses(1, [1], "both")
         self.assertEqual(len(messages), 1)
         text, verses = messages[0]
-        self.assertIn("Fatihah", text)
-        self.assertIn("ബിസ്മി", text) # Arabic/Malayalam text in Al-Fatihah 1:1
+        self.assertIn("ഫാത്തിഹ", text)
+        self.assertIn("പരമകാരുണികനും", text) # Arabic/Malayalam text in Al-Fatihah 1:1
         self.assertEqual(verses, [1])
 
         # Format invalid verse
@@ -180,13 +180,13 @@ class TestQuranBotLogic(unittest.TestCase):
         messages_ar = main.format_verses(1, [1], "arabic")
         self.assertEqual(len(messages_ar), 1)
         text, verses = messages_ar[0]
-        self.assertIn("بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ", text)
+        self.assertIn(main.ARABIC[1][1], text)
 
     def test_get_qiraat_page(self):
         # Check first page of Surah 1
         text, keyboard = main.get_qiraat_page(1, 1, "both")
         self.assertIn("Qira'at Mode", text)
-        self.assertIn("Fatihah", text)
+        self.assertIn("ഫാത്തിഹ", text)
         self.assertIn("ആയത്തുകൾ: 1 - 5", text)
         
         # Verify keyboard buttons: Row 0 is Audio buttons, Row 1 is Navigation
@@ -226,6 +226,84 @@ class TestQuranBotLogic(unittest.TestCase):
         self.assertEqual(len(nav_buttons), 1)
         self.assertEqual(nav_buttons[0].text, "⬅️ മുൻപത്തെ (Prev)")
         self.assertEqual(nav_buttons[0].callback_data, "qiraat_page_1_1")
+
+
+    def test_tafsir_pref_default_and_toggle(self):
+        user_id = 555
+        self.assertTrue(main.get_tafsir_pref(user_id))  # ON by default, even for unknown users
+        main.register_user(user_id, "T", "t")
+        self.assertTrue(main.get_tafsir_pref(user_id))
+        main.set_tafsir_pref(user_id, False)
+        self.assertFalse(main.get_tafsir_pref(user_id))
+        main.set_tafsir_pref(user_id, True)
+        self.assertTrue(main.get_tafsir_pref(user_id))
+
+
+    def test_tafsir_store_needs_the_right_key(self):
+        import tafsir
+        from unittest import mock
+        from cryptography.fernet import Fernet
+        with mock.patch.dict(os.environ, {"AMANI_KEY": "", "AMANI_DIR": ""}):
+            self.assertEqual(tafsir._Store().names, set())
+        with mock.patch.dict(os.environ, {"AMANI_KEY": Fernet.generate_key().decode(), "AMANI_DIR": ""}):
+            self.assertEqual(tafsir._Store().names, set())  # wrong key: disabled, no crash
+
+import tafsir
+
+
+@unittest.skipUnless(tafsir.is_available(), "set AMANI_KEY (or AMANI_DIR) to test the Amani tafsir data")
+class TestAmaniTafsir(unittest.TestCase):
+
+    def test_tafsir_data_covers_every_verse(self):
+        import tafsir
+        for s in range(1, 115):
+            data = tafsir.load_surah(s)
+            self.assertIsNotNone(data, f"missing data for surah {s}")
+            for v in main.MALAYALAM[s]:
+                self.assertIsNotNone(tafsir.get_section(s, v), f"no interpretation for {s}:{v}")
+
+    def test_tafsir_buttons_single_verse(self):
+        rows = main.tafsir_buttons(2, [255], True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([b.callback_data for b in rows[0]], ["tfw_2_255", "tfi_2_255"])
+        rows = main.tafsir_buttons(2, [255], False)
+        self.assertEqual([b.callback_data for b in rows[0]], ["tfw_2_255"])
+
+    def test_tafsir_buttons_range(self):
+        rows = main.tafsir_buttons(1, list(range(1, 8)), True)
+        data = [b.callback_data for row in rows for b in row]
+        self.assertIn("tfw_1_1", data)
+        self.assertIn("tfw_1_7", data)
+        self.assertTrue(any(d.startswith("tfi_1_") for d in data))
+        for row in rows:
+            self.assertLessEqual(len(row), 5)
+
+    def test_tafsir_pages_fit_telegram_limit(self):
+        import tafsir
+        for s, v in [(1, 1), (2, 255), (2, 282), (18, 60), (114, 6)]:
+            pages = tafsir.interpretation_pages(s, v, main.SURAH_NAMES[s])
+            self.assertTrue(pages, f"no interpretation pages for {s}:{v}")
+            for p in pages:
+                self.assertLessEqual(len(p), 4096)
+            words = tafsir.word_meaning_pages(s, v, main.SURAH_NAMES[s])
+            self.assertTrue(words, f"no word meanings for {s}:{v}")
+            for p in words:
+                self.assertLessEqual(len(p), 4096)
+
+    def test_tafsir_text_is_unicode(self):
+        import tafsir
+        text = "\n".join(tafsir.interpretation_pages(2, 255))
+        self.assertIn("ആയത്തുൽ കുർസിയ്യ്", text)
+        # no leftover ASCII-font (ML-TT) letters in the Malayalam text
+        import re
+        self.assertIsNone(re.search(r"[A-Za-z]{4,}", text.replace("Moulavi", "")))
+
+    def test_tafsir_nav_markup(self):
+        self.assertIsNone(main.tafsir_nav_markup("tfi", 2, 255, 0, 1))
+        markup = main.tafsir_nav_markup("tfi", 2, 255, 1, 3)
+        data = [b.callback_data for b in markup.inline_keyboard[0]]
+        self.assertEqual(data, ["tfi_2_255_0", "noop", "tfi_2_255_2"])
+
 
 if __name__ == "__main__":
     unittest.main()

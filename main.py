@@ -20,6 +20,9 @@ from telegram.ext import (
     filters,
     ContextTypes,
 )
+from telegram.error import BadRequest, Forbidden
+
+from tafsir import has_tafsir, is_available as tafsir_available, get_words, get_section, interpretation_pages, word_meaning_pages
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -70,6 +73,11 @@ def init_db():
     # Migration: add qari column if it doesn't exist
     try:
         cursor.execute("ALTER TABLE users ADD COLUMN qari TEXT DEFAULT 'Alafasy_128kbps'")
+    except sqlite3.OperationalError:
+        pass
+    # Migration: add tafsir (show interpretation button) column, ON by default
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN tafsir INTEGER DEFAULT 1")
     except sqlite3.OperationalError:
         pass
     conn.commit()
@@ -147,6 +155,34 @@ def set_qari(user_id: int, qari: str):
         conn.close()
     except Exception as e:
         logger.error(f"Error setting qari: {e}")
+
+def get_tafsir_pref(user_id: int) -> bool:
+    """Whether the user wants the interpretation (വ്യാഖ്യാനം) button. ON by default."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("SELECT tafsir FROM users WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row and row[0] is not None:
+            return bool(row[0])
+    except Exception as e:
+        logger.error(f"Error getting tafsir preference: {e}")
+    return True
+
+def set_tafsir_pref(user_id: int, enabled: bool):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO users (user_id, tafsir)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET tafsir = excluded.tafsir
+        """, (user_id, 1 if enabled else 0))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        logger.error(f"Error setting tafsir preference: {e}")
 
 def get_all_users() -> list[int]:
     try:
@@ -352,6 +388,117 @@ def get_qiraat_page(surah_num: int, start_verse: int, pref: str) -> tuple[str, I
     return text, InlineKeyboardMarkup(keyboard)
 
 
+def tafsir_buttons(surah_num: int, verse_nums: list[int], show_interp: bool = True) -> list:
+    """Keyboard rows with word-meaning (വാക്കർത്ഥം) and interpretation (വ്യാഖ്യാനം) buttons."""
+    if not has_tafsir(surah_num):
+        return []
+    verse_nums = [v for v in verse_nums if MALAYALAM.get(surah_num, {}).get(v) or ARABIC.get(surah_num, {}).get(v)]
+    if not verse_nums:
+        return []
+    rows = []
+    if len(verse_nums) == 1:
+        v = verse_nums[0]
+        row = []
+        if get_words(surah_num, v):
+            row.append(InlineKeyboardButton("📖 വാക്കർത്ഥം", callback_data=f"tfw_{surah_num}_{v}"))
+        if show_interp and get_section(surah_num, v):
+            row.append(InlineKeyboardButton("📚 വ്യാഖ്യാനം", callback_data=f"tfi_{surah_num}_{v}"))
+        if row:
+            rows.append(row)
+        return rows
+    # several verses: one word-meaning button per verse, one interpretation button per section
+    word_buttons = [
+        InlineKeyboardButton(f"📖 {v}", callback_data=f"tfw_{surah_num}_{v}")
+        for v in verse_nums if get_words(surah_num, v)
+    ]
+    for i in range(0, len(word_buttons), 5):
+        rows.append(word_buttons[i:i + 5])
+    if show_interp:
+        interp_buttons, seen = [], set()
+        for v in verse_nums:
+            sec = get_section(surah_num, v)
+            if sec and sec["from"] not in seen:
+                seen.add(sec["from"])
+                label = str(sec["from"]) if sec["from"] == sec["to"] else f"{sec['from']}-{sec['to']}"
+                interp_buttons.append(InlineKeyboardButton(f"📚 {label}", callback_data=f"tfi_{surah_num}_{v}"))
+        for i in range(0, len(interp_buttons), 4):
+            rows.append(interp_buttons[i:i + 4])
+    return rows
+
+
+def tafsir_nav_markup(kind: str, surah_num: int, verse_num: int, page: int, total: int):
+    if total <= 1:
+        return None
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ മുൻപത്തെ", callback_data=f"{kind}_{surah_num}_{verse_num}_{page - 1}"))
+    nav.append(InlineKeyboardButton(f"{page + 1}/{total}", callback_data="noop"))
+    if page < total - 1:
+        nav.append(InlineKeyboardButton("അടുത്തത് ➡️", callback_data=f"{kind}_{surah_num}_{verse_num}_{page + 1}"))
+    return InlineKeyboardMarkup([nav])
+
+
+async def tafsir_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """tfw_S_V / tfi_S_V send a new message; tfw_S_V_P / tfi_S_V_P turn the page of that message."""
+    register_interaction(update)
+    query = update.callback_query
+    parts = query.data.split("_")
+    try:
+        kind = parts[0]
+        surah_num, verse_num = int(parts[1]), int(parts[2])
+        page = int(parts[3]) if len(parts) > 3 else None
+    except (IndexError, ValueError):
+        await query.answer()
+        return
+
+    surah_name = SURAH_NAMES.get(surah_num, "")
+    if kind == "tfw":
+        pages = word_meaning_pages(surah_num, verse_num, surah_name)
+    else:
+        pages = interpretation_pages(surah_num, verse_num, surah_name)
+    if not pages:
+        await query.answer("ക്ഷമിക്കണം, ഈ ആയത്തിന് ഇത് ലഭ്യമല്ല. Not available.", show_alert=True)
+        return
+
+    if page is not None:
+        # page navigation inside a tafsir message
+        page = max(0, min(page, len(pages) - 1))
+        await query.answer()
+        try:
+            await query.edit_message_text(
+                text=pages[page],
+                parse_mode="HTML",
+                reply_markup=tafsir_nav_markup(kind, surah_num, verse_num, page, len(pages)),
+            )
+        except BadRequest as e:
+            logger.warning(f"Tafsir page edit failed: {e}")
+        return
+
+    # Button under a verse: send the first page as a new message.
+    # Messages sent through inline mode have no chat, so fall back to the user's private chat.
+    chat_id = query.message.chat_id if query.message else query.from_user.id
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=pages[0],
+            parse_mode="HTML",
+            reply_markup=tafsir_nav_markup(kind, surah_num, verse_num, 0, len(pages)),
+        )
+        await query.answer()
+    except Forbidden:
+        await query.answer(
+            "ദയവായി ആദ്യം ബോട്ട് തുറന്ന് /start അമർത്തുക. Please start the bot first.",
+            show_alert=True,
+        )
+    except Exception as e:
+        logger.error(f"Error sending tafsir: {e}")
+        await query.answer("ക്ഷമിക്കണം, ഒരു പിശക് സംഭവിച്ചു. Something went wrong.", show_alert=True)
+
+
+async def noop_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.callback_query.answer()
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_interaction(update)
     name = update.effective_user.first_name
@@ -360,6 +507,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "ഖുർആൻ ആയത്തുകൾ വായിക്കാൻ "
         "സൂറ നമ്പർ:ആയത്ത് നമ്പർ എന്ന് അയക്കൂ\n\n"
         "ഉദാഹരണം: 1:1 അല്ലെങ്കിൽ 2:255\n\n"
+        "ഓരോ ആയത്തിനും താഴെയുള്ള 📖 വാക്കർത്ഥം, 📚 വ്യാഖ്യാനം ബട്ടണുകൾ അമർത്തി "
+        "അമാനി മൗലവിയുടെ തഫ്സീർ വായിക്കാം.\n\n"
         "/help - സഹായം\n"
         "/settings - ഭാഷ & ഖാരിയെ (ഓഡിയോ) തിരഞ്ഞെടുക്കുക\n"
         "/qiraat - ഖിറാഅത്ത് മോഡ് (ഓഡിയോ സഹിതം ഓതാൻ)",
@@ -375,17 +524,24 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "തുടർച്ചയായ വായനയ്ക്ക്:\n"
         "2:22-26 അല്ലെങ്കിൽ 23:24,25,26\n\n"
         "ഖിറാഅത്ത് മോഡ്: /qiraat (ആയത്തുകൾ ഓതി കേൾക്കാനുള്ള ഓഡിയോ ബട്ടണുകൾ സഹിതം)\n"
-        "/settings - ഭാഷ തിരഞ്ഞെടുക്കാനും ഓതി കേൾക്കേണ്ട ഖാരിയെ (Reciter) മാറ്റാനും സഹായിക്കുന്നു\n\n"
+        "തഫ്സീർ (അമാനി മൗലവി): ആയത്തിന് താഴെയുള്ള 📖 വാക്കർത്ഥം / 📚 വ്യാഖ്യാനം ബട്ടണുകൾ അമർത്തുക\n\n"
+        "/settings - ഭാഷ, ഖാരി (Reciter), വ്യാഖ്യാനം ON/OFF എന്നിവ മാറ്റാം\n\n"
         "Inline: @BotUsername 2:255"
     )
 
 
-async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    register_interaction(update)
-    keyboard = [
+def settings_keyboard(user_id: int) -> list:
+    tafsir_state = "ON ✅" if get_tafsir_pref(user_id) else "OFF ❌"
+    return [
         [InlineKeyboardButton("🌐 ഭാഷ തിരഞ്ഞെടുക്കുക (Choose Language)", callback_data="settings_lang")],
         [InlineKeyboardButton("🎙️ ഖാരിയെ തിരഞ്ഞെടുക്കുക (Choose Reciter)", callback_data="settings_qari")],
+        [InlineKeyboardButton(f"📚 വ്യാഖ്യാനം (Interpretation): {tafsir_state}", callback_data="settings_tafsir")],
     ]
+
+
+async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    register_interaction(update)
+    keyboard = settings_keyboard(update.effective_user.id)
     await update.message.reply_text(
         "ക്രമീകരണങ്ങൾ തിരഞ്ഞെടുക്കുക / Settings:",
         reply_markup=InlineKeyboardMarkup(keyboard),
@@ -396,10 +552,7 @@ async def settings_main_callback(update: Update, context: ContextTypes.DEFAULT_T
     register_interaction(update)
     query = update.callback_query
     await query.answer()
-    keyboard = [
-        [InlineKeyboardButton("🌐 ഭാഷ തിരഞ്ഞെടുക്കുക (Choose Language)", callback_data="settings_lang")],
-        [InlineKeyboardButton("🎙️ ഖാരിയെ തിരഞ്ഞെടുക്കുക (Choose Reciter)", callback_data="settings_qari")],
-    ]
+    keyboard = settings_keyboard(update.effective_user.id)
     await query.edit_message_text(
         "ക്രമീകരണങ്ങൾ തിരഞ്ഞെടുക്കുക / Settings:",
         reply_markup=InlineKeyboardMarkup(keyboard),
@@ -454,6 +607,39 @@ async def settings_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"തിരഞ്ഞെടുത്തു: {label_map[chosen]}\n\n"
         "ഇനി ആയത്ത് നമ്പർ അയക്കൂ. ഉദാ: 2:255",
         reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+
+
+async def settings_tafsir_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    register_interaction(update)
+    query = update.callback_query
+    await query.answer()
+    current = get_tafsir_pref(query.from_user.id)
+    keyboard = [
+        [InlineKeyboardButton("ON - വ്യാഖ്യാനം കാണിക്കുക" + (" ✅" if current else ""), callback_data="tafsir_on")],
+        [InlineKeyboardButton("OFF - വ്യാഖ്യാനം വേണ്ട" + (" ✅" if not current else ""), callback_data="tafsir_off")],
+        [InlineKeyboardButton("⬅️ ബാക്ക് (Back)", callback_data="settings_main")],
+    ]
+    await query.edit_message_text(
+        "📚 അമാനി മൗലവിയുടെ വ്യാഖ്യാനം (തഫ്സീർ) ആയത്തുകളുടെ കൂടെ വേണോ?\n"
+        "Show the interpretation button with verses?\n\n"
+        "(📖 വാക്കർത്ഥം ബട്ടൺ എപ്പോഴും ഉണ്ടാകും.)",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+
+
+async def tafsir_toggle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    register_interaction(update)
+    query = update.callback_query
+    await query.answer()
+    enabled = query.data == "tafsir_on"
+    set_tafsir_pref(query.from_user.id, enabled)
+    keyboard = [[InlineKeyboardButton("⬅️ ബാക്ക് (Back)", callback_data="settings_main")]]
+    await query.edit_message_text(
+        ("വ്യാഖ്യാനം ON ആക്കി. ആയത്തുകൾക്ക് താഴെ 📚 വ്യാഖ്യാനം ബട്ടൺ കാണാം."
+         if enabled else
+         "വ്യാഖ്യാനം OFF ആക്കി. ഇനി 📚 വ്യാഖ്യാനം ബട്ടൺ കാണിക്കില്ല."),
+        reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
 
@@ -560,10 +746,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
         
     pref = get_pref(user_id)
+    show_interp = get_tafsir_pref(user_id)
     formatted_messages = format_verses(surah, verses, pref)
     for msg_text, msg_verses in formatted_messages:
         keyboard = []
         if msg_verses:
+            keyboard.extend(tafsir_buttons(surah, msg_verses, show_interp))
             audio_buttons = []
             for v in msg_verses:
                 if MALAYALAM.get(surah, {}).get(v) or ARABIC.get(surah, {}).get(v):
@@ -627,6 +815,7 @@ async def inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if audio_buttons:
                 for i in range(0, len(audio_buttons), 5):
                     keyboard.append(audio_buttons[i:i+5])
+            keyboard = tafsir_buttons(surah, all_verses, get_tafsir_pref(user_id)) + keyboard
             
             reply_markup = InlineKeyboardMarkup(keyboard) if keyboard else None
             
@@ -835,11 +1024,17 @@ def main():
     app.add_handler(CallbackQueryHandler(settings_lang_callback, pattern="^settings_lang$"))
     app.add_handler(CallbackQueryHandler(settings_qari_callback, pattern="^settings_qari$"))
     app.add_handler(CallbackQueryHandler(qari_callback, pattern="^qari_"))
+    app.add_handler(CallbackQueryHandler(settings_tafsir_callback, pattern="^settings_tafsir$"))
+    app.add_handler(CallbackQueryHandler(tafsir_toggle_callback, pattern="^tafsir_(on|off)$"))
+    app.add_handler(CallbackQueryHandler(tafsir_callback, pattern=r"^tf[wi]_\d+_\d+(_\d+)?$"))
+    app.add_handler(CallbackQueryHandler(noop_callback, pattern="^noop$"))
     app.add_handler(CallbackQueryHandler(qiraat_page_callback, pattern="^qiraat_page_"))
     app.add_handler(CallbackQueryHandler(qiraat_play_callback, pattern="^qiraat_play_"))
     app.add_handler(InlineQueryHandler(inline_query))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
+    # open the encrypted tafsir now, so a missing or wrong AMANI_KEY shows in the logs at startup
+    logger.info(f"Amani tafsir available: {tafsir_available()}")
     logger.info("Bot is running...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

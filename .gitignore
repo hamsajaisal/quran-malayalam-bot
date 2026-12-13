@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+bot_data.db
+*.db.bak
+# The Amani tafsir must stay encrypted in the repo (data/amani.enc).
+# Never commit the plain JSON files or the key.
+data/amani/
+AMANI_KEY*
+*.key
