@@ -12,6 +12,10 @@ A Telegram bot that serves Quranic verse meanings in Malayalam.
   - 📖 വാക്കർത്ഥം — word-by-word meaning of the verse
   - 📚 വ്യാഖ്യാനം — interpretation of the passage the verse belongs to, with footnotes, in pages
 - The interpretation button can be switched off in /settings (it is ON by default)
+- **Topic search** — send a word or phrase instead of a verse number (in groups use `/search`).
+  It runs inside the bot, with no external API. It looks in the topic index `data/topics.txt`
+  and in the translation and tafsir text, and shows the matching lines with the words in bold.
+  The topic index can be edited by hand; each line is `title | other wordings | verses | check words`.
 
 ## Commands
 
@@ -21,6 +25,7 @@ A Telegram bot that serves Quranic verse meanings in Malayalam.
 | /help | How to use the bot |
 | /settings | Language, reciter, and interpretation ON/OFF |
 | /qiraat | Qira'at mode with audio |
+| /search | Search by topic or words, e.g. `/search നോമ്പ്` |
 
 ## Setup
 

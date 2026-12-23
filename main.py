@@ -4,6 +4,9 @@ import logging
 import uuid
 import sqlite3
 import re
+import asyncio
+import html
+from collections import OrderedDict
 from telegram import (
     Update,
     InlineQueryResultArticle,
@@ -23,6 +26,7 @@ from telegram.ext import (
 from telegram.error import BadRequest, Forbidden
 
 from tafsir import page_label, has_tafsir, is_available as tafsir_available, get_words, get_section, interpretation_pages, word_meaning_pages
+import search
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -501,6 +505,169 @@ async def noop_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.callback_query.answer()
 
 
+# ---------------------------------------------------------------- search
+
+SEARCHES = OrderedDict()  # search id -> result of search.search(); buttons refer to these
+SEARCH_LIMIT = 500
+RESULTS_PER_PAGE = 4
+
+
+def result_label(hit: dict) -> str:
+    verses = str(hit["from"]) if hit["from"] == hit["to"] else f"{hit['from']}-{hit['to']}"
+    return f"{hit['surah']}:{verses}"
+
+
+def search_page(sid: str, page: int) -> tuple[str, InlineKeyboardMarkup]:
+    """One page of search results: the matching lines, and buttons to open each passage."""
+    found = SEARCHES[sid]
+    results = found["results"]
+    total = (len(results) + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE
+    page = max(0, min(page, total - 1))
+
+    lines = [f"🔎 <b>{html.escape(found['query'])}</b>"]
+    if total > 1:
+        lines.append(page_label(page + 1, total))
+    if found["topics"]:
+        lines.append("വിഷയസൂചിക: " + html.escape(", ".join(found["topics"])))
+    if found["partial"]:
+        lines.append("<i>എല്ലാ വാക്കുകളും ഒരുമിച്ചുള്ള ഭാഗം കണ്ടില്ല; ഏറ്റവും അടുത്തവ താഴെ.</i>")
+
+    keyboard = []
+    first = page * RESULTS_PER_PAGE
+    for idx in range(first, min(first + RESULTS_PER_PAGE, len(results))):
+        hit = results[idx]
+        kind = "പരിഭാഷ" if hit["kind"] == "tr" else "വ്യാഖ്യാനം"
+        if hit.get("some") and not found["partial"]:
+            kind += ", ചില വാക്കുകൾ മാത്രം"
+        name = html.escape(SURAH_NAMES.get(hit["surah"], ""))
+        lines.append(
+            f"\n<b>{idx + 1}. സൂറ {hit['surah']}. {name}, ആയത്ത് {result_label(hit)}</b> ({kind})\n"
+            f"{search.snippet(hit)}"
+        )
+        row = [InlineKeyboardButton(f"{idx + 1}. ആയത്ത് {result_label(hit)}", callback_data=f"sr_{sid}_v_{idx}")]
+        if has_tafsir(hit["surah"]) and get_section(hit["surah"], hit["from"]):
+            row.append(InlineKeyboardButton(f"{idx + 1}. വ്യാഖ്യാനം", callback_data=f"sr_{sid}_i_{idx}"))
+        keyboard.append(row)
+
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ മുൻപത്തെ", callback_data=f"sr_{sid}_p_{page - 1}"))
+    if page < total - 1:
+        nav.append(InlineKeyboardButton("അടുത്തത് ➡️", callback_data=f"sr_{sid}_p_{page + 1}"))
+    if nav:
+        keyboard.append(nav)
+    return "\n".join(lines), InlineKeyboardMarkup(keyboard)
+
+
+async def run_search(update: Update, query_text: str):
+    found = await asyncio.to_thread(search.search, query_text)
+    if not found["results"]:
+        logger.info(f"Search with no results: {found['query']}")  # candidates for data/topics.txt
+        await update.message.reply_text(
+            "ക്ഷമിക്കണം, ഒന്നും കണ്ടെത്തിയില്ല. വേറെ വാക്കുകൾ ഉപയോഗിച്ചു നോക്കൂ.\n"
+            "ഉദാഹരണം: നോമ്പ്, ബദ്ർ യുദ്ധം, അർശിന്റെ തണൽ"
+        )
+        return
+    sid = uuid.uuid4().hex[:10]
+    SEARCHES[sid] = found
+    while len(SEARCHES) > SEARCH_LIMIT:
+        SEARCHES.popitem(last=False)
+    text, markup = search_page(sid, 0)
+    await update.message.reply_text(text=text, reply_markup=markup, parse_mode="HTML")
+
+
+async def search_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    register_interaction(update)
+    query_text = " ".join(context.args or [])
+    if not query_text:
+        await update.message.reply_text(
+            "തിരയേണ്ട വിഷയം കൂടി അയക്കൂ.\nഉദാഹരണം: /search നോമ്പ്"
+        )
+        return
+    await run_search(update, query_text)
+
+
+def verse_keyboard(surah: int, verse_nums: list[int], show_interp: bool) -> list:
+    """Tafsir and audio buttons shown under a verse message."""
+    keyboard = tafsir_buttons(surah, verse_nums, show_interp)
+    audio_buttons = [
+        InlineKeyboardButton(f"🔊 {v}", callback_data=f"qiraat_play_{surah}_{v}")
+        for v in verse_nums if MALAYALAM.get(surah, {}).get(v) or ARABIC.get(surah, {}).get(v)
+    ]
+    for i in range(0, len(audio_buttons), 5):
+        keyboard.append(audio_buttons[i:i + 5])
+    return keyboard
+
+
+def search_interp_markup(sid: str, idx: int, page: int, total: int):
+    if total <= 1:
+        return None
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ മുൻപത്തെ", callback_data=f"sr_{sid}_i_{idx}_{page - 1}"))
+    nav.append(InlineKeyboardButton(page_label(page + 1, total), callback_data="noop"))
+    if page < total - 1:
+        nav.append(InlineKeyboardButton("അടുത്തത് ➡️", callback_data=f"sr_{sid}_i_{idx}_{page + 1}"))
+    return InlineKeyboardMarkup([nav])
+
+
+async def search_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """sr_ID_p_PAGE turns the result list; sr_ID_v_N opens the verses; sr_ID_i_N[_PAGE] the interpretation."""
+    register_interaction(update)
+    query = update.callback_query
+    parts = query.data.split("_")
+    sid, action, number = parts[1], parts[2], int(parts[3])
+    found = SEARCHES.get(sid)
+    if not found:
+        await query.answer("ഈ സെർച്ച് ഫലം പഴയതായി. ദയവായി വീണ്ടും തിരയൂ.", show_alert=True)
+        return
+
+    if action == "p":
+        await query.answer()
+        text, markup = search_page(sid, number)
+        try:
+            await query.edit_message_text(text=text, reply_markup=markup, parse_mode="HTML")
+        except BadRequest as e:
+            logger.warning(f"Search page edit failed: {e}")
+        return
+
+    hit = found["results"][number]
+    surah = hit["surah"]
+    if action == "v":
+        verses = list(range(hit["from"], min(hit["to"], hit["from"] + 29) + 1))
+        user_id = query.from_user.id
+        await query.answer()
+        for text, shown in format_verses(surah, verses, get_pref(user_id)):
+            keyboard = verse_keyboard(surah, shown, get_tafsir_pref(user_id)) if shown else []
+            await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text=text,
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None,
+            )
+        return
+
+    # interpretation with the searched words in bold, opened at the page that has most of them
+    pages = interpretation_pages(surah, hit["from"], SURAH_NAMES.get(surah, ""))
+    if not pages:
+        await query.answer("ക്ഷമിക്കണം, ഇത് ലഭ്യമല്ല. Not available.", show_alert=True)
+        return
+    turning = len(parts) > 4
+    page = max(0, min(int(parts[4]), len(pages) - 1)) if turning else search.best_page(pages, hit["patterns"])
+    text = search.highlight_page(pages[page], hit["patterns"])
+    markup = search_interp_markup(sid, number, page, len(pages))
+    await query.answer()
+    try:
+        if turning:
+            await query.edit_message_text(text=text, parse_mode="HTML", reply_markup=markup)
+        else:
+            await context.bot.send_message(
+                chat_id=query.message.chat_id, text=text, parse_mode="HTML", reply_markup=markup
+            )
+    except BadRequest as e:
+        logger.warning(f"Search interpretation failed: {e}")
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_interaction(update)
     name = update.effective_user.first_name
@@ -511,6 +678,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "ഉദാഹരണം: 1:1 അല്ലെങ്കിൽ 2:255\n\n"
         "ഓരോ ആയത്തിനും താഴെയുള്ള 📖 വാക്കർത്ഥം, 📚 വ്യാഖ്യാനം ബട്ടണുകൾ അമർത്തി "
         "അമാനി മൗലവിയുടെ തഫ്സീർ വായിക്കാം.\n\n"
+        "വിഷയം തിരയാൻ വാക്കോ വാചകമോ അയക്കൂ. ഉദാ: നോമ്പ്, ബദ്ർ യുദ്ധം\n\n"
         "/help - സഹായം\n"
         "/settings - ഭാഷ & ഖാരിയെ (ഓഡിയോ) തിരഞ്ഞെടുക്കുക\n"
         "/qiraat - ഖിറാഅത്ത് മോഡ് (ഓഡിയോ സഹിതം ഓതാൻ)",
@@ -525,6 +693,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "ഉദാ: 1:1 അല്ലെങ്കിൽ 2:255\n\n"
         "തുടർച്ചയായ വായനയ്ക്ക്:\n"
         "2:22-26 അല്ലെങ്കിൽ 23:24,25,26\n\n"
+        "വിഷയം തിരയാൻ: വാക്കോ വാചകമോ അയക്കൂ (ഉദാ: അർശിന്റെ തണൽ). "
+        "ഗ്രൂപ്പുകളിൽ /search നോമ്പ്\n\n"
         "ഖിറാഅത്ത് മോഡ്: /qiraat (ആയത്തുകൾ ഓതി കേൾക്കാനുള്ള ഓഡിയോ ബട്ടണുകൾ സഹിതം)\n"
         "തഫ്സീർ (അമാനി മൗലവി): ആയത്തിന് താഴെയുള്ള 📖 വാക്കർത്ഥം / 📚 വ്യാഖ്യാനം ബട്ടണുകൾ അമർത്തുക\n\n"
         "/settings - ഭാഷ, ഖാരി (Reciter), വ്യാഖ്യാനം ON/OFF എന്നിവ മാറ്റാം\n\n"
@@ -740,6 +910,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     surah, verses = parse_query(text)
     if surah is None:
+        # words instead of a verse number: search. In groups only /search does this,
+        # so that ordinary conversation is not answered with search results.
+        if update.effective_chat.type == "private" and search.is_searchable(text):
+            await run_search(update, text)
+            return
         await update.message.reply_text(
             "ദയവായി ശരിയായ ഫോർമാറ്റ് ഉപയോഗിക്കൂ.\n"
             "ഉദാഹരണം: 1:1 അല്ലെങ്കിൽ 2:255\n"
@@ -751,17 +926,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     show_interp = get_tafsir_pref(user_id)
     formatted_messages = format_verses(surah, verses, pref)
     for msg_text, msg_verses in formatted_messages:
-        keyboard = []
-        if msg_verses:
-            keyboard.extend(tafsir_buttons(surah, msg_verses, show_interp))
-            audio_buttons = []
-            for v in msg_verses:
-                if MALAYALAM.get(surah, {}).get(v) or ARABIC.get(surah, {}).get(v):
-                    audio_buttons.append(InlineKeyboardButton(f"🔊 {v}", callback_data=f"qiraat_play_{surah}_{v}"))
-            if audio_buttons:
-                for i in range(0, len(audio_buttons), 5):
-                    keyboard.append(audio_buttons[i:i+5])
-        
+        keyboard = verse_keyboard(surah, msg_verses, show_interp) if msg_verses else []
+
         reply_markup = InlineKeyboardMarkup(keyboard) if keyboard else None
         await update.message.reply_text(
             text=msg_text,
@@ -1016,6 +1182,8 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("settings", settings))
+    app.add_handler(CommandHandler("search", search_command))
+    app.add_handler(CallbackQueryHandler(search_callback, pattern=r"^sr_[0-9a-f]+_[pvi]_\d+(_\d+)?$"))
     app.add_handler(CommandHandler("qiraat", qiraat_command))
     app.add_handler(CommandHandler("qira_at", qiraat_command))
     app.add_handler(CommandHandler("stats", stats_command))
@@ -1037,6 +1205,7 @@ def main():
 
     # open the encrypted tafsir now, so a missing or wrong AMANI_KEY shows in the logs at startup
     logger.info(f"Amani tafsir available: {tafsir_available()}")
+    search.init(MALAYALAM)
     logger.info("Bot is running...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
