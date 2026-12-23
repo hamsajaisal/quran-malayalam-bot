@@ -24,6 +24,7 @@ from telegram.ext import (
     ContextTypes,
 )
 from telegram.error import BadRequest, Forbidden
+from telegram.helpers import escape_markdown
 
 from tafsir import page_label, has_tafsir, is_available as tafsir_available, get_words, get_section, interpretation_pages, word_meaning_pages
 import search
@@ -670,7 +671,7 @@ async def search_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_interaction(update)
-    name = update.effective_user.first_name
+    name = escape_markdown(update.effective_user.first_name)
     await update.message.reply_text(
         f"അസ്സലാമു അലൈക്കും {name}!\n\n"
         "ഖുർആൻ ആയത്തുകൾ വായിക്കാൻ "
@@ -678,8 +679,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "ഉദാഹരണം: 1:1 അല്ലെങ്കിൽ 2:255\n\n"
         "ഓരോ ആയത്തിനും താഴെയുള്ള 📖 വാക്കർത്ഥം, 📚 വ്യാഖ്യാനം ബട്ടണുകൾ അമർത്തി "
         "അമാനി മൗലവിയുടെ തഫ്സീർ വായിക്കാം.\n\n"
-        "വിഷയം തിരയാൻ വാക്കോ വാചകമോ അയക്കൂ. ഉദാ: നോമ്പ്, ബദ്ർ യുദ്ധം\n\n"
+        "🔎 *പുതിയത്: വിഷയം തിരയാം (ബീറ്റ)*\n"
+        "ആയത്ത് നമ്പർ അറിയില്ലെങ്കിൽ വാക്കോ വിഷയമോ അയക്കൂ.\n"
+        "ഉദാഹരണം: നോമ്പ്, ബദ്ർ യുദ്ധത്തിലെ ബന്ദികൾ, അർശിന്റെ തണൽ\n\n"
         "/help - സഹായം\n"
+        "/search - വിഷയം തിരയുക\n"
         "/settings - ഭാഷ & ഖാരിയെ (ഓഡിയോ) തിരഞ്ഞെടുക്കുക\n"
         "/qiraat - ഖിറാഅത്ത് മോഡ് (ഓഡിയോ സഹിതം ഓതാൻ)",
         parse_mode="Markdown",
@@ -689,16 +693,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_interaction(update)
     await update.message.reply_text(
-        "ആയത്ത് തിരയാൻ സൂറ:ആയത്ത് അയക്കൂ\n"
+        "ആയത്ത് വായിക്കാൻ സൂറ:ആയത്ത് അയക്കൂ\n"
         "ഉദാ: 1:1 അല്ലെങ്കിൽ 2:255\n\n"
         "തുടർച്ചയായ വായനയ്ക്ക്:\n"
         "2:22-26 അല്ലെങ്കിൽ 23:24,25,26\n\n"
-        "വിഷയം തിരയാൻ: വാക്കോ വാചകമോ അയക്കൂ (ഉദാ: അർശിന്റെ തണൽ). "
-        "ഗ്രൂപ്പുകളിൽ /search നോമ്പ്\n\n"
+        "🔎 വിഷയം തിരയാൻ (ബീറ്റ):\n"
+        "വാക്കോ വാചകമോ അയക്കൂ. ഉദാ: നോമ്പ്, ബദ്ർ യുദ്ധത്തിലെ ബന്ദികൾ, അർശിന്റെ തണൽ\n"
+        "ഗ്രൂപ്പുകളിൽ: /search നോമ്പ്\n"
+        "ഫലത്തിന് താഴെയുള്ള ബട്ടണുകൾ അമർത്തി ആയത്തും വ്യാഖ്യാനവും തുറക്കാം. "
+        "ബീറ്റ ആയതിനാൽ ചില ഫലങ്ങൾ ബന്ധമില്ലാത്തതാകാം.\n\n"
         "ഖിറാഅത്ത് മോഡ്: /qiraat (ആയത്തുകൾ ഓതി കേൾക്കാനുള്ള ഓഡിയോ ബട്ടണുകൾ സഹിതം)\n"
         "തഫ്സീർ (അമാനി മൗലവി): ആയത്തിന് താഴെയുള്ള 📖 വാക്കർത്ഥം / 📚 വ്യാഖ്യാനം ബട്ടണുകൾ അമർത്തുക\n\n"
         "/settings - ഭാഷ, ഖാരി (Reciter), വ്യാഖ്യാനം ON/OFF എന്നിവ മാറ്റാം\n\n"
-        "Inline: @BotUsername 2:255"
+        "Inline: @quranmlbot 2:255"
     )
 
 
